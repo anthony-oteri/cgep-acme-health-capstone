@@ -30,28 +30,42 @@ jobs:
         uses: open-policy-agent/setup-opa@v2
 
       - name: Setup Conftest
-        uses: instrumenta/conftest-action@v1
+        run: |
+          CONFTEST_VERSION="0.56.0"
+          curl -sSL "https://github.com/open-policy-agent/conftest/releases/download/v${CONFTEST_VERSION}/conftest_${CONFTEST_VERSION}_Linux_x86_64.tar.gz" | tar -xz -C /usr/local/bin conftest
+          conftest --version
 
       - name: Run Rego Unit Tests
         run: opa test policies/ -v
 
       - name: Configure AWS Credentials (Workload Account)
+        if: vars.AWS_WORKLOAD_DEPLOY_ROLE_ARN != ''
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ vars.AWS_WORKLOAD_DEPLOY_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
-      - name: Terraform Init, Validate, and Plan
+      - name: Terraform Init and Validate
         run: |
-          terraform -chdir=${{ env.TF_DIR }} init -input=false
+          if [ -n "${{ vars.AWS_WORKLOAD_DEPLOY_ROLE_ARN }}" ]; then
+            terraform -chdir=${{ env.TF_DIR }} init -input=false
+          else
+            terraform -chdir=${{ env.TF_DIR }} init -backend=false -input=false
+          fi
           terraform -chdir=${{ env.TF_DIR }} validate
+
+      - name: Generate Terraform Plan JSON (When AWS Role Configured)
+        if: vars.AWS_WORKLOAD_DEPLOY_ROLE_ARN != ''
+        run: |
           terraform -chdir=${{ env.TF_DIR }} plan -out=tfplan.binary
           terraform -chdir=${{ env.TF_DIR }} show -json tfplan.binary > policies/tfplan.json
 
       - name: Evaluate HIPAA Policy Suite Against Plan
+        if: vars.AWS_WORKLOAD_DEPLOY_ROLE_ARN != ''
         run: conftest test policies/tfplan.json --policy policies/hipaa.rego --namespace terraform.hipaa
 
       - name: Upload Plan & Policy Artifacts
+        if: vars.AWS_WORKLOAD_DEPLOY_ROLE_ARN != ''
         uses: actions/upload-artifact@v4
         with:
           name: grc-plan-artifacts
@@ -81,7 +95,10 @@ jobs:
         uses: open-policy-agent/setup-opa@v2
 
       - name: Setup Conftest
-        uses: instrumenta/conftest-action@v1
+        run: |
+          CONFTEST_VERSION="0.56.0"
+          curl -sSL "https://github.com/open-policy-agent/conftest/releases/download/v${CONFTEST_VERSION}/conftest_${CONFTEST_VERSION}_Linux_x86_64.tar.gz" | tar -xz -C /usr/local/bin conftest
+          conftest --version
 
       - name: Configure AWS Credentials (Workload Account)
         uses: aws-actions/configure-aws-credentials@v4
