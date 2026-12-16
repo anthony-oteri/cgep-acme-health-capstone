@@ -15,3 +15,8 @@ terraform/lambda/handler.zip
 # Local
 evidence/
 .DS_Store
+# Capstone generated artifacts & ephemeral keys
+policies/tfplan.json
+cosign.key
+cosign.pub
+*.key

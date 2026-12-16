@@ -1,0 +1,111 @@
+name: GRC Engineering Pipeline
+
+on:
+  pull_request:
+    branches: [ main ]
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  AWS_REGION: us-east-1
+  TF_DIR: terraform
+
+jobs:
+  policy-and-plan-gate:
+    name: Policy Gate & Plan Generation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+
+      - name: Setup OPA
+        uses: open-policy-agent/setup-opa@v2
+
+      - name: Setup Conftest
+        uses: instrumenta/conftest-action@v1
+
+      - name: Run Rego Unit Tests
+        run: opa test policies/ -v
+
+      - name: Configure AWS Credentials (Workload Account)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_WORKLOAD_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Terraform Init, Validate, and Plan
+        run: |
+          terraform -chdir=${{ env.TF_DIR }} init -input=false
+          terraform -chdir=${{ env.TF_DIR }} validate
+          terraform -chdir=${{ env.TF_DIR }} plan -out=tfplan.binary
+          terraform -chdir=${{ env.TF_DIR }} show -json tfplan.binary > policies/tfplan.json
+
+      - name: Evaluate HIPAA Policy Suite Against Plan
+        run: conftest test policies/tfplan.json --policy policies/hipaa.rego --namespace terraform.hipaa
+
+      - name: Upload Plan & Policy Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: grc-plan-artifacts
+          path: |
+            policies/tfplan.json
+            policies/
+
+  approve-and-apply-evidence:
+    name: Post-Merge / Pre-Apply Approval, Sign & Vault Upload
+    needs: policy-and-plan-gate
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    environment: production-approval
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download Plan & Policy Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: grc-plan-artifacts
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@v3
+
+      - name: Setup OPA
+        uses: open-policy-agent/setup-opa@v2
+
+      - name: Setup Conftest
+        uses: instrumenta/conftest-action@v1
+
+      - name: Configure AWS Credentials (Workload Account)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_WORKLOAD_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Apply Approved Terraform Changes
+        run: |
+          terraform -chdir=${{ env.TF_DIR }} init -input=false
+          terraform -chdir=${{ env.TF_DIR }} apply -auto-approve
+
+      - name: Package, Hash, and Sign Evidence Bundle
+        env:
+          USE_SIGSTORE_OIDC: "true"
+        run: ./scripts/package_evidence.sh evidence/latest
+
+      - name: Configure AWS Credentials (Separate Evidence Vault Account)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_EVIDENCE_VAULT_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Upload Signed Evidence to GOVERNANCE Object Lock Vault
+        env:
+          EVIDENCE_VAULT_BUCKET: ${{ vars.EVIDENCE_VAULT_BUCKET }}
+        run: ./scripts/package_evidence.sh evidence/latest

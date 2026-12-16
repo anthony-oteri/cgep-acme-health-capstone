@@ -78,3 +78,8 @@ cgep-app-starter/
 ## License
 
 MIT. Fork freely. Submissions remain learners' own work.
+## Capstone Deliverables
+
+- **Policy-as-Code (`policies/hipaa.rego`, `policies/hipaa_test.rego`):** Six HIPAA Security Rule Rego checks (`GAP-01`, `GAP-02`, `GAP-03`, `GAP-04`, `GAP-07`, `GAP-08`) with unit and fail-closed regression tests verified via `opa test` and `conftest`.
+- **Evidence Pipeline (`scripts/package_evidence.sh`, `.github/workflows/grc-pipeline.yml`):** Packages Terraform plan and policy outputs, computes SHA-256 checksums, signs manifests with Cosign (`manifest.sigstore.json`), enforces PR policy checks plus a post-merge / pre-apply `production-approval` gate, and targets a `GOVERNANCE`-mode Object Lock vault in a separate account.
+- **OSCAL & Design Rationale (`oscal/component-definition.json`, `DESIGN.md`):** Maps implemented and scoped controls to HIPAA `45 CFR Part 164 Subpart C` and documents regional (`us-east-1` + DR roadmap), Object Lock (`GOVERNANCE`), separation-of-duties, and gap trade-offs.

@@ -1,0 +1,54 @@
+{
+  "component-definition": {
+    "uuid": "9f8e7d6c-5b4a-4321-8765-fedcba098765",
+    "metadata": {
+      "title": "Acme Health Patient Intake — HIPAA Security Rule Component Definition",
+      "last-modified": "2026-12-16T16:28:00Z",
+      "version": "1.0.0",
+      "oscal-version": "1.1.2",
+      "remarks": "Maps Terraform baseline, Rego policy gates, Cosign/SHA-256/Object-Lock evidence pipeline, and governance controls to 45 CFR Part 164 Subpart C."
+    },
+    "components": [
+      {
+        "uuid": "11111111-2222-4333-8444-555555555555",
+        "type": "service",
+        "title": "Patient Intake Workload & Evidence Pipeline (us-east-1)",
+        "description": "API Gateway, Lambda, DynamoDB, and S3 intake workload in us-east-1 paired with KMS CMKs, CloudTrail, Rego policy enforcement, Cosign/SHA-256 signing, and a GOVERNANCE-mode Object Lock vault in a separate account.",
+        "control-implementations": [
+          {
+            "uuid": "aaaa1111-bbbb-4ccc-8ddd-eeee11112222",
+            "source": "HIPAA-Security-Rule-45-CFR-164-Subpart-C",
+            "description": "Technical, administrative, and physical/evidence safeguards across Terraform, Rego policies, CI/CD gates, and operational governance.",
+            "implemented-requirements": [
+              {
+                "uuid": "c1000001-0000-4000-8000-000000000001",
+                "control-id": "164.312(a)(1)",
+                "description": "Access control enforced via least-privilege IAM policies on the Lambda execution role (GAP-07 remediated) and Rego policy blocking wildcard actions or '*' resources in Terraform plans."
+              },
+              {
+                "uuid": "c1000002-0000-4000-8000-000000000002",
+                "control-id": "164.312(a)(2)(iv)",
+                "description": "Encryption and decryption of ePHI at rest using customer-managed KMS keys (CMKs) on S3 uploads (GAP-01) and DynamoDB intake submissions (GAP-02), enforced in Terraform and verified via Rego policies."
+              },
+              {
+                "uuid": "c1000003-0000-4000-8000-000000000003",
+                "control-id": "164.312(b)",
+                "description": "Audit controls captured via CloudTrail, API Gateway stage access logging (GAP-08 remediated and policy-checked), and SHA-256 + Cosign-signed evidence bundles stored in a GOVERNANCE-mode Object Lock vault in a separate account."
+              },
+              {
+                "uuid": "c1000004-0000-4000-8000-000000000004",
+                "control-id": "164.312(e)(1)",
+                "description": "Transmission security enforced on S3 uploads via an explicit bucket policy denying non-TLS requests (aws:SecureTransport = false, GAP-03) and Rego policy verification. Lambda VPC placement (GAP-05) is tracked as an architectural trade-off/roadmap item."
+              },
+              {
+                "uuid": "c1000005-0000-4000-8000-000000000005",
+                "control-id": "164.308(a)(7)",
+                "description": "Contingency plan and data backup resilience supported by S3 versioning enabled on uploads (GAP-04) and enforced by Rego policy, active deployment in us-east-1, and a documented multi-region DR roadmap."
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}
