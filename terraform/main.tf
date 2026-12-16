@@ -1,17 +1,19 @@
-######################################################################
-# Acme Health — Patient Intake API (CGE-P Capstone Starter)
-#
-# This is the workload your capstone repo wraps with GRC controls.
-# It is INTENTIONALLY non-compliant. See GAPS.md for the named flaws
-# your Rego policies + Terraform overrides are expected to remediate.
-######################################################################
-
 terraform {
-  required_version = ">= 1.6"
+  required_version = ">= 1.5.0"
+
   required_providers {
-    aws     = { source = "hashicorp/aws", version = "~> 5.0" }
-    random  = { source = "hashicorp/random", version = "~> 3.6" }
-    archive = { source = "hashicorp/archive", version = "~> 2.4" }
+    aws = {
+      source  = "hashicorp/aws"
+      version = "~> 5.0"
+    }
+    random = {
+      source  = "hashicorp/random"
+      version = "~> 3.6"
+    }
+    archive = {
+      source  = "hashicorp/archive"
+      version = "~> 2.4"
+    }
   }
 }
 
@@ -21,11 +23,17 @@ provider "aws" {
   default_tags {
     tags = {
       Project   = "acme-health-intake"
-      ManagedBy = "terraform"
       Workload  = "patient-intake-api"
+      ManagedBy = "terraform"
       DataClass = "phi"
     }
   }
+}
+
+variable "name_prefix" {
+  type        = string
+  default     = "acme-health-intake"
+  description = "Prefix for resource names. Keep short; some names have length limits."
 }
 
 resource "random_id" "suffix" {
@@ -33,18 +41,19 @@ resource "random_id" "suffix" {
 }
 
 locals {
-  name_prefix = "acme-health-intake"
+  name_prefix = var.name_prefix
   suffix      = random_id.suffix.hex
 }
-
-######################################################################
-# Networking — VPC the learner is expected to put the Lambda inside.
-# Two public + two private subnets across two AZs.
-######################################################################
 
 data "aws_availability_zones" "available" {
   state = "available"
 }
+
+######################################################################
+# Network — a VPC with public and private subnets.
+# Starter places the Lambda outside the VPC (GAP-05); the VPC is here
+# so you have something real to wire or critique.
+######################################################################
 
 resource "aws_vpc" "main" {
   cidr_block           = "10.42.0.0/16"
@@ -57,7 +66,7 @@ resource "aws_vpc" "main" {
 resource "aws_subnet" "public" {
   count                   = 2
   vpc_id                  = aws_vpc.main.id
-  cidr_block              = "10.42.${count.index}.0/24"
+  cidr_block              = cidrsubnet(aws_vpc.main.cidr_block, 8, count.index)
   availability_zone       = data.aws_availability_zones.available.names[count.index]
   map_public_ip_on_launch = true
 
@@ -67,7 +76,7 @@ resource "aws_subnet" "public" {
 resource "aws_subnet" "private" {
   count             = 2
   vpc_id            = aws_vpc.main.id
-  cidr_block        = "10.42.${count.index + 10}.0/24"
+  cidr_block        = cidrsubnet(aws_vpc.main.cidr_block, 8, count.index + 10)
   availability_zone = data.aws_availability_zones.available.names[count.index]
 
   tags = { Name = "${local.name_prefix}-private-${count.index}" }
@@ -98,7 +107,7 @@ resource "aws_route_table_association" "public" {
 
 ######################################################################
 # DynamoDB — submissions table.
-# GAP-02: encryption uses AWS-owned default, not a CMK you control.
+# GAP-02: remediated with customer-managed KMS key (164.312(a)(2)(iv)).
 ######################################################################
 
 resource "aws_dynamodb_table" "intake" {
@@ -111,41 +120,29 @@ resource "aws_dynamodb_table" "intake" {
     type = "S"
   }
 
-  # No server_side_encryption block. Defaults to AWS-owned key.
-  # GAP-02: capstone learner expected to add this with a customer-owned key.
+  server_side_encryption {
+    enabled     = true
+    kms_key_arn = aws_kms_key.phi.arn
+  }
 }
 
 ######################################################################
 # S3 — uploads bucket.
-# GAP-01: relies on AWS-managed SSE-S3 (default since 2023) instead of
-#         SSE-KMS with a customer CMK. PHI keys are not under customer
-#         custody.
-# GAP-03: no bucket policy denying non-TLS requests
-#         (aws:SecureTransport).
-# GAP-04: no versioning. PHI overwrites are unrecoverable.
-#
-# Note: AWS now defaults new buckets to SSE-S3 + full public access block.
-# The "gaps" here are real residual gaps once those defaults are in place.
+# GAP-01, GAP-03, GAP-04 wired in grc_baseline.tf.
 ######################################################################
 
 resource "aws_s3_bucket" "uploads" {
-  bucket = "${local.name_prefix}-uploads-${local.suffix}"
+  bucket        = "${local.name_prefix}-uploads-${local.suffix}"
+  force_destroy = true
 }
-
-# (Intentionally omitted: SSE-KMS encryption with a customer CMK,
-#  bucket policy enforcing aws:SecureTransport, versioning, lifecycle.
-#  These are the gaps the learner closes.)
 
 ######################################################################
 # Lambda — the intake handler.
-# GAP-05: not deployed inside the VPC.
-# GAP-06: no reserved concurrency, no DLQ, no X-Ray.
-# GAP-07: IAM role has dynamodb:* and s3:* on the resources (over-broad).
 ######################################################################
 
 data "archive_file" "handler" {
   type        = "zip"
-  source_file = "${path.module}/lambda/handler.py"
+  source_dir  = "${path.module}/lambda"
   output_path = "${path.module}/lambda/handler.zip"
 }
 
@@ -167,7 +164,7 @@ resource "aws_iam_role_policy_attachment" "lambda_basic" {
   policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
 }
 
-# GAP-07: deliberately broad permissions on the workload data stores.
+# GAP-07: least-privilege data and KMS permissions (164.312(a)(1)).
 resource "aws_iam_role_policy" "lambda_inline" {
   name = "intake-data-access"
   role = aws_iam_role.lambda.id
@@ -177,13 +174,21 @@ resource "aws_iam_role_policy" "lambda_inline" {
     Statement = [
       {
         Effect   = "Allow"
-        Action   = "dynamodb:*"
+        Action   = "dynamodb:PutItem"
         Resource = aws_dynamodb_table.intake.arn
       },
       {
         Effect   = "Allow"
-        Action   = "s3:*"
-        Resource = ["${aws_s3_bucket.uploads.arn}", "${aws_s3_bucket.uploads.arn}/*"]
+        Action   = "s3:PutObject"
+        Resource = "${aws_s3_bucket.uploads.arn}/uploads/*"
+      },
+      {
+        Effect = "Allow"
+        Action = [
+          "kms:GenerateDataKey",
+          "kms:Decrypt"
+        ]
+        Resource = aws_kms_key.phi.arn
       }
     ]
   })
@@ -204,14 +209,10 @@ resource "aws_lambda_function" "intake" {
       UPLOAD_BUCKET = aws_s3_bucket.uploads.id
     }
   }
-
-  # GAP-05: no vpc_config block. Learner expected to add one referencing
-  # aws_subnet.private[*] and a hardened security group.
 }
 
 ######################################################################
-# API Gateway — HTTP API in front of the Lambda.
-# GAP-08: no access logging, no throttling, no WAF.
+# API Gateway — HTTP API exposing POST /intake.
 ######################################################################
 
 resource "aws_apigatewayv2_api" "intake" {
@@ -233,11 +234,24 @@ resource "aws_apigatewayv2_route" "intake" {
   target    = "integrations/${aws_apigatewayv2_integration.lambda.id}"
 }
 
+# GAP-08: access logging to CloudWatch log group (164.312(b)).
 resource "aws_apigatewayv2_stage" "default" {
   api_id      = aws_apigatewayv2_api.intake.id
   name        = "$default"
   auto_deploy = true
-  # GAP-08: no access_log_settings. Learner expected to wire CloudWatch logs.
+
+  access_log_settings {
+    destination_arn = aws_cloudwatch_log_group.apigw_access.arn
+    format = jsonencode({
+      requestId      = "$context.requestId"
+      ip             = "$context.identity.sourceIp"
+      requestTime    = "$context.requestTime"
+      httpMethod     = "$context.httpMethod"
+      routeKey       = "$context.routeKey"
+      status         = "$context.status"
+      responseLength = "$context.responseLength"
+    })
+  }
 }
 
 resource "aws_lambda_permission" "apigw" {
